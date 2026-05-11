@@ -1,7 +1,6 @@
-// Serverless proxy — keeps the Anthropic API key server-side
-// Deployed on Vercel free tier (no Node.js needed locally)
+// Serverless proxy — calls Groq (free tier)
+// Environment variable required in Vercel: GROQ_API_KEY
 
-// Simple in-memory rate limiter (resets on cold start; good enough for a prototype)
 const seen = new Map();
 const MAX_PER_HOUR = 30;
 const HOUR_MS = 60 * 60 * 1000;
@@ -27,18 +26,36 @@ export default async function handler(req, res) {
   }
 
   try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
+    const { messages, system } = req.body;
+
+    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-api-key': process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
+        'Authorization': `Bearer ${process.env.GROQ_API_KEY}`,
       },
-      body: JSON.stringify(req.body),
+      body: JSON.stringify({
+        model: 'llama-3.1-8b-instant',
+        messages: [
+          { role: 'system', content: system },
+          ...messages,
+        ],
+        max_tokens: 1024,
+      }),
     });
 
-    const data = await upstream.json();
-    return res.status(upstream.status).json(data);
+    const data = await groqRes.json();
+
+    if (!groqRes.ok) {
+      console.error('Groq error:', data);
+      return res.status(groqRes.status).json({ error: data.error?.message ?? 'Groq error' });
+    }
+
+    const text = data.choices?.[0]?.message?.content ?? '(tomt svar)';
+
+    // Return in Anthropic-compatible shape so index.html needs no changes
+    return res.status(200).json({ content: [{ type: 'text', text }] });
+
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'Server error' });
